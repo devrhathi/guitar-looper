@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Guitar Looper</title>
+<style>
+:root{
+  --ink:#12161f; --panel:#1c2331; --line:#2c364a; --chrome:#d9dee8;
+  --text:#e8ecf3; --dim:#8d98ad;
+  --rec:#ff4b3e; --play:#3ddc97; --arm:#ffc247; --idle:#4a5570;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--ink);color:var(--text);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{min-height:100vh;display:flex;justify-content:center;
+  padding:calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom))}
+main{width:100%;max-width:440px;display:flex;flex-direction:column;gap:18px}
+h1{font-size:1.1rem;font-weight:600;margin:0;color:var(--dim);letter-spacing:.02em}
+
+/* footswitch */
+.pedal{display:flex;flex-direction:column;align-items:center;gap:10px;
+  background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px 16px 18px}
+.dots{display:flex;gap:10px;height:12px}
+.dots i{width:12px;height:12px;border-radius:50%;background:var(--line);transition:background .06s}
+.dots i.on{background:var(--chrome)}
+.dots i.on.first{background:var(--arm)}
+.switch{position:relative;width:240px;height:240px}
+.switch svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.track{fill:none;stroke:var(--line);stroke-width:8}
+.ring{fill:none;stroke:var(--idle);stroke-width:8;stroke-linecap:round;
+  stroke-dasharray:552.92;stroke-dashoffset:552.92;transition:stroke .2s}
+#main{position:absolute;inset:26px;border-radius:50%;border:0;cursor:pointer;
+  font:600 1.25rem system-ui,sans-serif;color:#1a1f2b;
+  background:radial-gradient(circle at 35% 28%,#fff 0%,var(--chrome) 38%,#9aa3b5 100%);
+  box-shadow:0 6px 0 #6c7588,0 12px 22px rgba(0,0,0,.45);
+  transition:transform .06s,box-shadow .06s}
+#main:active{transform:translateY(5px);box-shadow:0 1px 0 #6c7588,0 4px 10px rgba(0,0,0,.45)}
+.led{position:absolute;top:-4px;left:50%;width:14px;height:14px;margin-left:-7px;
+  border-radius:50%;background:var(--idle);box-shadow:0 0 0 3px var(--panel);transition:background .2s,box-shadow .2s}
+[data-s=armed] .led{background:var(--arm);box-shadow:0 0 0 3px var(--panel),0 0 14px var(--arm);animation:blink .7s infinite}
+[data-s=recording] .led{background:var(--rec);box-shadow:0 0 0 3px var(--panel),0 0 14px var(--rec)}
+[data-s=ready] .led{background:#2a6e52}
+[data-s=playing] .led{background:var(--play);box-shadow:0 0 0 3px var(--panel),0 0 14px var(--play)}
+[data-s=armed] .ring{stroke:var(--arm)}
+[data-s=recording] .ring{stroke:var(--rec)}
+[data-s=ready] .ring,[data-s=playing] .ring{stroke:var(--play)}
+@keyframes blink{50%{opacity:.25}}
+#status{min-height:1.4em;text-align:center;font-size:1rem}
+#status.err{color:var(--rec)}
+
+.row{display:flex;gap:10px}
+.btn{flex:1;padding:14px 10px;border-radius:14px;border:1px solid var(--line);
+  background:var(--panel);color:var(--text);font:500 1rem system-ui,sans-serif;cursor:pointer}
+.btn:active{background:#252e42}
+.btn[aria-pressed=true]{background:var(--chrome);color:#1a1f2b;border-color:var(--chrome)}
+.btn:disabled{opacity:.4}
+
+/* settings */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px 16px;
+  display:flex;flex-direction:column;gap:14px}
+label,.lbl{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:.95rem}
+.lbl span:last-child{color:var(--dim);font-variant-numeric:tabular-nums}
+select,input[type=number]{background:var(--ink);color:var(--text);border:1px solid var(--line);
+  border-radius:10px;padding:9px 10px;font:inherit;min-width:110px}
+input[type=range]{width:100%;accent-color:var(--chrome);height:28px}
+.bpm{display:flex;align-items:center;gap:8px}
+.bpm button{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);
+  background:var(--ink);color:var(--text);font-size:1.4rem;cursor:pointer}
+.bpm input{flex:1;min-width:0;text-align:center;font-size:1.5rem;font-weight:600}
+.meter{position:relative;height:10px;background:var(--ink);border-radius:5px;overflow:hidden}
+.meter b{position:absolute;inset:0 auto 0 0;width:0;background:var(--play)}
+.meter u{position:absolute;top:0;bottom:0;width:2px;background:var(--arm)}
+small{color:var(--dim);line-height:1.45}
+</style>
+</head>
+<body>
+<main>
+  <h1>Guitar looper</h1>
+
+  <section class="pedal" id="pedal" data-s="idle">
+    <div class="dots" id="dots"></div>
+    <div class="switch">
+      <svg viewBox="0 0 200 200" aria-hidden="true">
+        <circle class="track" cx="100" cy="100" r="88"/>
+        <circle class="ring" id="ring" cx="100" cy="100" r="88"/>
+      </svg>
+      <div class="led"></div>
+      <button id="main">Record</button>
+    </div>
+    <div id="status">Tap Record, then start playing.</div>
+  </section>
+
+  <div class="row">
+    <button class="btn" id="metro" aria-pressed="false">Metronome</button>
+    <button class="btn" id="clear" disabled>New loop</button>
+  </div>
+
+  <section class="card">
+    <div class="lbl"><span>Tempo (BPM)</span><span id="bpmTxt"></span></div>
+    <div class="bpm">
+      <button id="bpmDn" aria-label="Slower">−</button>
+      <input type="number" id="bpm" min="40" max="220" value="100" inputmode="numeric">
+      <button id="bpmUp" aria-label="Faster">+</button>
+    </div>
+    <input type="range" id="bpmSlide" min="40" max="220" value="100">
+
+    <label>Bars per take
+      <select id="bars"><option>1</option><option selected>2</option><option>4</option><option>8</option></select>
+    </label>
+    <label>Beats per bar
+      <select id="bpb"><option>2</option><option>3</option><option selected>4</option><option>6</option></select>
+    </label>
+    <label>Takes to record
+      <select id="takes"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+    </label>
+    <label>Loop plays
+      <select id="mode"><option value="all">All takes</option><option value="last">Last take only</option></select>
+    </label>
+  </section>
+
+  <section class="card">
+    <div class="lbl"><span>Start recording at this level</span></div>
+    <div class="meter"><b id="lvl"></b><u id="mark"></u></div>
+    <input type="range" id="thr" min="5" max="300" value="40">
+    <div class="lbl"><span>Loop volume</span><span id="volTxt">100%</span></div>
+    <input type="range" id="vol" min="0" max="300" value="100">
+    <small>Play a note and watch the green bar. Set the yellow line just above your background noise. If the metronome is on, use headphones, otherwise the mic will record the clicks.</small>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const el = {
+    pedal:$('pedal'), main:$('main'), status:$('status'), ring:$('ring'), dots:$('dots'),
+    metro:$('metro'), clear:$('clear'), bpm:$('bpm'), bpmSlide:$('bpmSlide'),
+    bars:$('bars'), bpb:$('bpb'), takes:$('takes'), mode:$('mode'),
+    thr:$('thr'), vol:$('vol'), volTxt:$('volTxt'), lvl:$('lvl'), mark:$('mark')
+  };
+  const CIRC = 552.92, METER_MAX = 0.3;
+
+  let ctx = null, stream = null, proc = null, outGain = null;
+  let state = 'idle';            // idle | armed | recording | ready | playing
+  let chunks = [], recCount = 0, target = 0;
+  let loopData = null, takeLen = 0, playSrc = null, loopStart = 0;
+  let metroOn = false, origin = 0, nextK = 0, level = 0, wake = null;
+
+  const bpm  = () => Math.min(220, Math.max(40, parseInt(el.bpm.value) || 100));
+  const bpb  = () => parseInt(el.bpb.value);
+  const bars = () => parseInt(el.bars.value);
+  const takes = () => parseInt(el.takes.value);
+  const beatSec = () => 60 / bpm();
+  const takeSec = () => beatSec() * bpb() * bars();
+  const threshold = () => parseInt(el.thr.value) / 1000;
+
+  /* ---------- audio setup ---------- */
+  async function ensureCtx() {
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+      outGain = ctx.createGain();
+      outGain.gain.value = el.vol.value / 100;
+      outGain.connect(ctx.destination);
+    }
+    if (ctx.state !== 'running') await ctx.resume();
+  }
+
+  async function ensureMic() {
+    if (proc) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Microphone is not available on this page. It needs https or localhost.');
+    }
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
+    });
+    const src = ctx.createMediaStreamSource(stream);
+    proc = ctx.createScriptProcessor(1024, 1, 1);
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+    proc.onaudioprocess = onAudio;
+  }
+
+  /* ---------- recording ---------- */
+  function onAudio(e) {
+    const d = e.inputBuffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; }
+    level = Math.max(peak, level * 0.92);
+
+    if (state === 'armed') {
+      const t = threshold();
+      for (let i = 0; i < d.length; i++) {
+        if (Math.abs(d[i]) > t) { beginRecording(d, i); break; }
+      }
+    } else if (state === 'recording') {
+      pushChunk(d, 0);
+    }
+  }
+
+  function beginRecording(d, idx) {
+    state = 'recording';
+    chunks = []; recCount = 0;
+    target = Math.round(takeSec() * ctx.sampleRate) * takes();
+    setOrigin(ctx.currentTime);
+    pushChunk(d, Math.max(0, idx - 256));   // keep a few ms before the pick attack
+    render();
+  }
+
+  function pushChunk(d, from) {
+    if (state !== 'recording') return;
+    const part = d.slice(from);
+    chunks.push(part);
+    recCount += part.length;
+    if (recCount >= target) finishRecording();
+  }
+
+  function finishRecording() {
+    state = 'ready';
+    const out = new Float32Array(target);
+    let pos = 0;
+    for (const c of chunks) {
+      const n = Math.min(c.length, target - pos);
+      out.set(c.subarray(0, n), pos);
+      pos += n;
+      if (pos >= target) break;
+    }
+    chunks = [];
+    loopData = out;
+    takeLen = Math.round(target / takes());
+    render();
+  }
+
+  /* ---------- playback ---------- */
+  function startPlay() {
+    let data = el.mode.value === 'last' ? loopData.slice(loopData.length - takeLen) : loopData.slice();
+    const f = Math.min(96, data.length >> 1);          // 2 ms fades so the loop seam doesn't pop
+    for (let i = 0; i < f; i++) { const g = i / f; data[i] *= g; data[data.length - 1 - i] *= g; }
+    const buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
+    buf.copyToChannel(data, 0);
+    playSrc = ctx.createBufferSource();
+    playSrc.buffer = buf;
+    playSrc.loop = true;
+    playSrc.connect(outGain);
+    loopStart = ctx.currentTime + 0.08;
+    playSrc.start(loopStart);
+    setOrigin(loopStart);
+    state = 'playing';
+    render();
+  }
+
+  function stopPlay() {
+    if (playSrc) { try { playSrc.stop(); } catch (_) {} playSrc.disconnect(); playSrc = null; }
+    if (state === 'playing') state = 'ready';
+    render();
+  }
+
+  /* ---------- metronome ---------- */
+  function setOrigin(t) { origin = t; resync(); }
+  function resync() { nextK = Math.max(0, Math.ceil((ctx.currentTime - origin) / beatSec() - 0.01)); }
+
+  function click(t, accent) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = accent ? 1600 : 1000;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(accent ? 0.7 : 0.45, t + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + 0.06);
+  }
+
+  setInterval(() => {
+    if (!ctx || !metroOn) return;
+    const now = ctx.currentTime, b = beatSec();
+    while (origin + nextK * b < now + 0.12) {
+      const t = origin + nextK * b;
+      if (t >= now - 0.005) click(t, nextK % bpb() === 0);
+      nextK++;
+    }
+  }, 25);
+
+  /* ---------- UI ---------- */
+  function buildDots() {
+    el.dots.innerHTML = '';
+    for (let i = 0; i < bpb(); i++) {
+      const d = document.createElement('i');
+      if (i === 0) d.className = 'first';
+      el.dots.appendChild(d);
+    }
+    lastDot = -2;
+  }
+
+  function say(msg, err) { el.status.textContent = msg; el.status.className = err ? 'err' : ''; }
+
+  function render() {
+    el.pedal.dataset.s = state;
+    const locked = state === 'recording' || state === 'ready' || state === 'playing';
+    ['bpm','bpmSlide','bars','bpb','takes'].forEach(k => el[k].disabled = locked);
+    $('bpmDn').disabled = $('bpmUp').disabled = locked;
+    el.clear.disabled = !(state === 'ready' || state === 'playing' || state === 'recording');
+    el.clear.textContent = state === 'recording' ? 'Cancel' : 'New loop';
+    const label = { idle:'Record', armed:'Cancel', recording:'Stop', ready:'Play', playing:'Stop' };
+    el.main.textContent = label[state];
+    if (state === 'idle') say('Tap Record, then start playing.');
+    if (state === 'armed') say('Listening… play something to start.');
+    if (state === 'ready') say('Loop ready. Tap Play.');
+    if (state === 'playing') say('Playing.');
+  }
+
+  let lastDot = -2;
+  function frame() {
+    requestAnimationFrame(frame);
+    el.lvl.style.width = Math.min(100, level / METER_MAX * 100) + '%';
+    level *= 0.94;
+    el.mark.style.left = Math.min(100, threshold() / METER_MAX * 100) + '%';
+
+    let p = 0;
+    if (state === 'recording') {
+      p = Math.min(1, recCount / target);
+      const per = target / takes();
+      say('Recording take ' + Math.min(takes(), Math.floor(recCount / per) + 1) + ' of ' + takes());
+    } else if (state === 'playing' && playSrc) {
+      const dur = playSrc.buffer.duration;
+      p = Math.max(0, ((ctx.currentTime - loopStart) % dur) / dur);
+    } else if (state === 'ready') p = 1;
+    el.ring.style.strokeDashoffset = CIRC * (1 - p);
+
+    let idx = -1;
+    if (ctx && (state === 'recording' || state === 'playing' || metroOn)) {
+      const t = ctx.currentTime - origin;
+      if (t >= 0) idx = Math.floor(t / beatSec()) % bpb();
+    }
+    if (idx !== lastDot) {
+      lastDot = idx;
+      [...el.dots.children].forEach((d, i) => d.classList.toggle('on', i === idx));
+    }
+  }
+
+  /* ---------- actions ---------- */
+  async function onMain() {
+    try {
+      if (state === 'idle') {
+        await ensureCtx();
+        await ensureMic();
+        try { wake = await navigator.wakeLock?.request('screen'); } catch (_) {}
+        state = 'armed'; render();
+      } else if (state === 'armed') {
+        state = 'idle'; render();
+      } else if (state === 'recording') {
+        state = 'idle'; chunks = []; render();
+      } else if (state === 'ready') {
+        await ensureCtx(); startPlay();
+      } else if (state === 'playing') {
+        stopPlay();
+      }
+    } catch (err) {
+      state = 'idle'; render();
+      let perm = 'unknown';
+      try { perm = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (_) {}
+      say((err.name || 'Error') + ': ' + (err.message || '') +
+        ' | secure=' + window.isSecureContext +
+        ' | inFrame=' + (window.self !== window.top) +
+        ' | permission=' + perm, true);
+    }
+  }
+
+  function newLoop() {
+    stopPlay(); chunks = []; loopData = null; state = 'idle'; render();
+  }
+
+  async function toggleMetro() {
+    await ensureCtx();
+    metroOn = !metroOn;
+    el.metro.setAttribute('aria-pressed', metroOn);
+    if (metroOn) {
+      if (state === 'recording' || state === 'playing') resync();
+      else setOrigin(ctx.currentTime + 0.05);
+    }
+  }
+
+  function setBpm(v) {
+    v = Math.min(220, Math.max(40, Math.round(v) || 100));
+    el.bpm.value = v; el.bpmSlide.value = v;
+    if (ctx && metroOn && state !== 'playing' && state !== 'recording') setOrigin(ctx.currentTime + 0.05);
+  }
+
+  el.main.addEventListener('click', onMain);
+  el.clear.addEventListener('click', newLoop);
+  el.metro.addEventListener('click', toggleMetro);
+  $('bpmDn').addEventListener('click', () => setBpm(bpm() - 1));
+  $('bpmUp').addEventListener('click', () => setBpm(bpm() + 1));
+  el.bpm.addEventListener('change', () => setBpm(el.bpm.value));
+  el.bpmSlide.addEventListener('input', () => setBpm(el.bpmSlide.value));
+  el.bpb.addEventListener('change', () => { buildDots(); if (ctx && metroOn) resync(); });
+  el.vol.addEventListener('input', () => {
+    el.volTxt.textContent = el.vol.value + '%';
+    if (outGain) outGain.gain.value = el.vol.value / 100;
+  });
+  el.mode.addEventListener('change', () => { if (state === 'playing') { stopPlay(); startPlay(); } });
+
+  buildDots(); render(); frame();
+})();
+</script>
+</body>
+</html>
