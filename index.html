@@ -86,6 +86,9 @@ small{color:var(--dim);line-height:1.45}
 #tapPad:active{background:var(--chrome);color:#1a1f2b}
 #tapBpm{text-align:center;font-size:2.4rem;font-weight:600;font-variant-numeric:tabular-nums}
 #tapHint{color:var(--dim);font-size:.9rem;text-align:center;min-height:1.3em}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+[data-s=voicing] .led{background:var(--rec);box-shadow:0 0 0 3px var(--panel),0 0 14px var(--rec)}
+[data-s=voicing] .ring{stroke:var(--rec)}
 </style>
 </head>
 <body>
@@ -105,8 +108,10 @@ small{color:var(--dim);line-height:1.45}
     <div id="status">Tap Record, then start playing.</div>
   </section>
 
-  <div class="row">
+  <div class="grid">
     <button class="btn" id="metro" aria-pressed="false">Metronome</button>
+    <button class="btn" id="voice" disabled>Add voice</button>
+    <button class="btn" id="exportBtn" disabled>Export</button>
     <button class="btn" id="clear" disabled>New loop</button>
   </div>
 
@@ -139,7 +144,9 @@ small{color:var(--dim);line-height:1.45}
     <input type="range" id="thr" min="5" max="300" value="40">
     <div class="lbl"><span>Loop volume</span><span id="volTxt">100%</span></div>
     <input type="range" id="vol" min="0" max="300" value="100">
-    <small>Play a note and watch the green bar. Set the yellow line just above your background noise. If the metronome is on, use headphones, otherwise the mic will record the clicks.</small>
+    <div class="lbl"><span>Voice volume</span><span id="voiceVolTxt">100%</span></div>
+    <input type="range" id="voiceVol" min="0" max="300" value="100">
+    <small>Play a note and watch the green bar. Set the yellow line just above your background noise. If the metronome is on or you are adding voice, use headphones, otherwise the mic will record the speaker too.</small>
   </section>
 </main>
 
@@ -160,7 +167,8 @@ small{color:var(--dim);line-height:1.45}
   const $ = id => document.getElementById(id);
   const el = {
     pedal:$('pedal'), main:$('main'), status:$('status'), ring:$('ring'), dots:$('dots'),
-    metro:$('metro'), clear:$('clear'), bpm:$('bpm'), bpmSlide:$('bpmSlide'),
+    metro:$('metro'), clear:$('clear'), voice:$('voice'), exportBtn:$('exportBtn'),
+    voiceVol:$('voiceVol'), voiceVolTxt:$('voiceVolTxt'), bpm:$('bpm'), bpmSlide:$('bpmSlide'),
     bars:$('bars'), bpb:$('bpb'), takes:$('takes'), mode:$('mode'),
     thr:$('thr'), vol:$('vol'), volTxt:$('volTxt'), lvl:$('lvl'), mark:$('mark')
   };
@@ -170,6 +178,7 @@ small{color:var(--dim);line-height:1.45}
   let state = 'idle';            // idle | armed | recording | ready | playing
   let chunks = [], recCount = 0, target = 0;
   let loopData = null, takeLen = 0, playSrc = null, loopStart = 0;
+  let voiceData = null, voiceSrc = null, voiceGain = null, vChunks = [], vCount = 0, vSkip = 0, playDur = 0;
   let metroOn = false, origin = 0, nextK = 0, level = 0, wake = null;
 
   const bpm  = () => Math.min(220, Math.max(40, parseInt(el.bpm.value) || 100));
@@ -187,6 +196,9 @@ small{color:var(--dim);line-height:1.45}
       outGain = ctx.createGain();
       outGain.gain.value = el.vol.value / 100;
       outGain.connect(ctx.destination);
+      voiceGain = ctx.createGain();
+      voiceGain.gain.value = el.voiceVol.value / 100;
+      voiceGain.connect(ctx.destination);
     }
     if (ctx.state !== 'running') await ctx.resume();
   }
@@ -221,6 +233,8 @@ small{color:var(--dim);line-height:1.45}
       }
     } else if (state === 'recording') {
       pushChunk(d, 0);
+    } else if (state === 'voicing') {
+      pushVoice(d);
     }
   }
 
@@ -258,10 +272,15 @@ small{color:var(--dim);line-height:1.45}
   }
 
   /* ---------- playback ---------- */
-  function startPlay() {
-    let data = el.mode.value === 'last' ? loopData.slice(loopData.length - takeLen) : loopData.slice();
-    const f = Math.min(96, data.length >> 1);          // 2 ms fades so the loop seam doesn't pop
+  function guitarLoopData() {
+    const data = el.mode.value === 'last' ? loopData.slice(loopData.length - takeLen) : loopData.slice();
+    const f = Math.min(96, data.length >> 1);   // 2 ms fades so the loop seam doesn't pop
     for (let i = 0; i < f; i++) { const g = i / f; data[i] *= g; data[data.length - 1 - i] *= g; }
+    return data;
+  }
+
+  function startPlay(withVoice = true) {
+    const data = guitarLoopData();
     const buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
     buf.copyToChannel(data, 0);
     playSrc = ctx.createBufferSource();
@@ -270,6 +289,17 @@ small{color:var(--dim);line-height:1.45}
     playSrc.connect(outGain);
     loopStart = ctx.currentTime + 0.08;
     playSrc.start(loopStart);
+    playDur = buf.duration;
+    if (withVoice && voiceData) {
+      const vb = ctx.createBuffer(1, voiceData.length, ctx.sampleRate);
+      vb.copyToChannel(voiceData, 0);
+      voiceSrc = ctx.createBufferSource();
+      voiceSrc.buffer = vb;
+      voiceSrc.loop = true;
+      voiceSrc.connect(voiceGain);
+      voiceSrc.start(loopStart);
+      playDur = vb.duration;
+    }
     setOrigin(loopStart);
     state = 'playing';
     render();
@@ -277,8 +307,91 @@ small{color:var(--dim);line-height:1.45}
 
   function stopPlay() {
     if (playSrc) { try { playSrc.stop(); } catch (_) {} playSrc.disconnect(); playSrc = null; }
+    if (voiceSrc) { try { voiceSrc.stop(); } catch (_) {} voiceSrc.disconnect(); voiceSrc = null; }
     if (state === 'playing') state = 'ready';
     render();
+  }
+
+  /* ---------- voice overdub (no time limit) ---------- */
+  async function startVoice() {
+    await ensureCtx();
+    stopPlay();
+    startPlay(false);                // guitar loop only, from the top
+    state = 'voicing';
+    vChunks = []; vCount = 0;
+    vSkip = Math.max(0, Math.round((loopStart - ctx.currentTime) * ctx.sampleRate));
+    render();
+  }
+
+  function pushVoice(d) {
+    let from = 0;
+    if (vSkip > 0) { const n = Math.min(vSkip, d.length); vSkip -= n; from = n; }
+    if (from < d.length) { const part = d.slice(from); vChunks.push(part); vCount += part.length; }
+  }
+
+  function finishVoice() {
+    if (state !== 'voicing') return;
+    const sr = ctx.sampleRate;
+    const period = el.mode.value === 'last' ? takeLen : loopData.length;
+    const total = vCount;
+    state = 'playing';               // lets stopPlay move us to 'ready'
+    stopPlay();
+    if (total < sr * 0.2) { vChunks = []; render(); say('Voice too short, nothing saved.'); return; }
+    // pad to a whole number of guitar loops so both tracks loop in step
+    const L = Math.ceil(total / period) * period;
+    const out = new Float32Array(L);
+    let pos = 0;
+    for (const c of vChunks) { out.set(c, pos); pos += c.length; }
+    vChunks = [];
+    const f = Math.min(240, total >> 1);
+    for (let i = 0; i < f; i++) { const g = i / f; out[i] *= g; out[total - 1 - i] *= g; }
+    voiceData = out;
+    render();
+  }
+
+  /* ---------- export (WAV) ---------- */
+  function buildMix() {
+    const g = guitarLoopData();
+    const L = voiceData ? voiceData.length : g.length;
+    const out = new Float32Array(L);
+    const gv = el.vol.value / 100, vv = el.voiceVol.value / 100;
+    for (let i = 0; i < L; i++) out[i] = g[i % g.length] * gv;
+    if (voiceData) for (let i = 0; i < L; i++) out[i] += voiceData[i] * vv;
+    let peak = 0;
+    for (let i = 0; i < L; i++) { const a = Math.abs(out[i]); if (a > peak) peak = a; }
+    if (peak > 0.99) { const k = 0.99 / peak; for (let i = 0; i < L; i++) out[i] *= k; }
+    return out;
+  }
+
+  function wavBlob(data, sr) {
+    const buf = new ArrayBuffer(44 + data.length * 2);
+    const v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + data.length * 2, true); w(8, 'WAVE');
+    w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, 'data'); v.setUint32(40, data.length * 2, true);
+    let o = 44;
+    for (let i = 0; i < data.length; i++) {
+      const s = Math.max(-1, Math.min(1, data[i]));
+      v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      o += 2;
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  function exportAudio() {
+    if (!loopData) return;
+    const blob = wavBlob(buildMix(), ctx.sampleRate);
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    const name = (voiceData ? 'guitar-and-voice-' : 'guitar-loop-') +
+      d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.wav';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    say('Saved ' + name + ' to your downloads.');
   }
 
   /* ---------- metronome ---------- */
@@ -320,16 +433,22 @@ small{color:var(--dim);line-height:1.45}
 
   function render() {
     el.pedal.dataset.s = state;
-    const locked = state === 'recording' || state === 'ready' || state === 'playing';
+    const locked = state === 'recording' || state === 'ready' || state === 'playing' || state === 'voicing';
     ['bpm','bpmSlide','bars','bpb','takes'].forEach(k => el[k].disabled = locked);
     $('bpmDn').disabled = $('bpmUp').disabled = locked;
-    el.clear.disabled = !(state === 'ready' || state === 'playing' || state === 'recording');
+    el.clear.disabled = !(state === 'ready' || state === 'playing' || state === 'recording' || state === 'voicing');
     el.clear.textContent = state === 'recording' ? 'Cancel' : 'New loop';
-    const label = { idle:'Record', armed:'Cancel', recording:'Stop', ready:'Play', playing:'Stop' };
+    el.voice.disabled = !(state === 'ready' || state === 'playing' || state === 'voicing');
+    el.voice.textContent = state === 'voicing' ? 'Stop voice' : (voiceData ? 'Redo voice' : 'Add voice');
+    el.voice.setAttribute('aria-pressed', state === 'voicing');
+    el.exportBtn.disabled = !(state === 'ready' || state === 'playing');
+    el.mode.disabled = !!voiceData || state === 'voicing';
+    const label = { idle:'Record', armed:'Cancel', recording:'Stop', ready:'Play', playing:'Stop', voicing:'Stop' };
     el.main.textContent = label[state];
     if (state === 'idle') say('Tap Record, then start playing.');
     if (state === 'armed') say('Listening… play something to start.');
-    if (state === 'ready') say('Loop ready. Tap Play.');
+    if (state === 'ready') say(voiceData ? 'Loop and voice ready. Tap Play.' : 'Loop ready. Tap Play.');
+    if (state === 'voicing') say('Recording voice…');
     if (state === 'playing') say('Playing.');
   }
 
@@ -345,14 +464,18 @@ small{color:var(--dim);line-height:1.45}
       p = Math.min(1, recCount / target);
       const per = target / takes();
       say('Recording take ' + Math.min(takes(), Math.floor(recCount / per) + 1) + ' of ' + takes());
-    } else if (state === 'playing' && playSrc) {
-      const dur = playSrc.buffer.duration;
+    } else if ((state === 'playing' || state === 'voicing') && playSrc) {
+      const dur = playDur || playSrc.buffer.duration;
       p = Math.max(0, ((ctx.currentTime - loopStart) % dur) / dur);
+      if (state === 'voicing') {
+        const s = Math.floor(vCount / ctx.sampleRate);
+        say('Recording voice ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'));
+      }
     } else if (state === 'ready') p = 1;
     el.ring.style.strokeDashoffset = CIRC * (1 - p);
 
     let idx = -1;
-    if (ctx && (state === 'recording' || state === 'playing' || metroOn)) {
+    if (ctx && (state === 'recording' || state === 'playing' || state === 'voicing' || metroOn)) {
       const t = ctx.currentTime - origin;
       if (t >= 0) idx = Math.floor(t / beatSec()) % bpb();
     }
@@ -378,6 +501,8 @@ small{color:var(--dim);line-height:1.45}
         await ensureCtx(); startPlay();
       } else if (state === 'playing') {
         stopPlay();
+      } else if (state === 'voicing') {
+        finishVoice();
       }
     } catch (err) {
       state = 'idle'; render();
@@ -391,7 +516,7 @@ small{color:var(--dim);line-height:1.45}
   }
 
   function newLoop() {
-    stopPlay(); chunks = []; loopData = null; state = 'idle'; render();
+    stopPlay(); chunks = []; vChunks = []; loopData = null; voiceData = null; state = 'idle'; render();
   }
 
   async function toggleMetro() {
@@ -399,7 +524,7 @@ small{color:var(--dim);line-height:1.45}
     metroOn = !metroOn;
     el.metro.setAttribute('aria-pressed', metroOn);
     if (metroOn) {
-      if (state === 'recording' || state === 'playing') resync();
+      if (state === 'recording' || state === 'playing' || state === 'voicing') resync();
       else setOrigin(ctx.currentTime + 0.05);
     }
   }
@@ -407,7 +532,7 @@ small{color:var(--dim);line-height:1.45}
   function setBpm(v) {
     v = Math.min(220, Math.max(40, Math.round(v) || 100));
     el.bpm.value = v; el.bpmSlide.value = v;
-    if (ctx && metroOn && state !== 'playing' && state !== 'recording') setOrigin(ctx.currentTime + 0.05);
+    if (ctx && metroOn && state !== 'playing' && state !== 'recording' && state !== 'voicing') setOrigin(ctx.currentTime + 0.05);
   }
 
   el.main.addEventListener('click', onMain);
@@ -430,7 +555,7 @@ small{color:var(--dim);line-height:1.45}
   /* tap tempo */
   const tapModal = $('tapModal');
   let taps = [], tapGuess = 0;
-  const tempoLocked = () => state === 'recording' || state === 'ready' || state === 'playing';
+  const tempoLocked = () => state === 'recording' || state === 'ready' || state === 'playing' || state === 'voicing';
   function openTap() {
     taps = []; tapGuess = 0;
     $('tapBpm').textContent = '--';
@@ -466,6 +591,13 @@ small{color:var(--dim);line-height:1.45}
     if (outGain) outGain.gain.value = el.vol.value / 100;
   });
   el.mode.addEventListener('change', () => { if (state === 'playing') { stopPlay(); startPlay(); } });
+
+  el.voice.addEventListener('click', () => { if (state === 'voicing') finishVoice(); else startVoice(); });
+  el.exportBtn.addEventListener('click', exportAudio);
+  el.voiceVol.addEventListener('input', () => {
+    el.voiceVolTxt.textContent = el.voiceVol.value + '%';
+    if (voiceGain) voiceGain.gain.value = el.voiceVol.value / 100;
+  });
 
   buildDots(); render(); frame();
 })();
